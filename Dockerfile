@@ -31,9 +31,13 @@ COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/.next ./.next
 COPY --from=builder /app/next.config.ts ./next.config.ts
 COPY --from=builder /app/server.ts ./server.ts
+COPY --from=builder /app/scripts ./scripts
 COPY --from=builder /app/src ./src
 
 EXPOSE 3000
 EXPOSE 25
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
+  CMD wget -qO- http://127.0.0.1:3000/api/health >/dev/null 2>&1 || exit 1
 
 CMD ["npm", "run", "start"]

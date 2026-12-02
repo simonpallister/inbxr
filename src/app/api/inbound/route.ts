@@ -3,12 +3,15 @@ import {
   ingestRawMime,
   ingestStructuredEmail,
 } from "@/lib/mail-ingest";
+import { getWebhookSecret } from "@/lib/settings";
 
 export const dynamic = "force-dynamic";
 
 export async function POST(request: Request) {
   try {
-    const webhookSecret = (process.env.WEBHOOK_SECRET || "").trim();
+    // Accept the admin-managed secret (settings table) or the env fallback,
+    // so rotating the secret in the UI works alongside existing env config.
+    const webhookSecret = getWebhookSecret();
     if (webhookSecret) {
       const provided =
         request.headers.get("x-webhook-secret") ||

@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import {
   attachAdminSessionCookie,
-  verifyAdminPassword,
+  verifyAdminLogin,
 } from "@/lib/auth";
 
 export const dynamic = "force-dynamic";
@@ -30,26 +30,18 @@ export async function POST(request: Request) {
       );
     }
 
-    if (!(process.env.ADMIN_PASSWORD || "").trim()) {
-      return NextResponse.json(
-        {
-          error:
-            "ADMIN_PASSWORD is not configured in the server environment (.env).",
-        },
-        { status: 500 }
-      );
-    }
-
-    const body = (await request.json()) as { password?: string };
+    const body = (await request.json()) as {
+      email?: string;
+      password?: string;
+    };
     const password = (body.password || "").trim();
 
-    if (!verifyAdminPassword(password)) {
+    const result = verifyAdminLogin(body.email, password);
+
+    if (!result.ok) {
       recent.push(now);
       globalThis.__inbxrAdminLoginAttempts = recent;
-      return NextResponse.json(
-        { error: "Invalid admin password." },
-        { status: 401 }
-      );
+      return NextResponse.json({ error: result.error }, { status: 401 });
     }
 
     // Clear failed attempts on success
@@ -58,9 +50,10 @@ export async function POST(request: Request) {
     const response = NextResponse.json({
       ok: true,
       authenticated: true,
+      email: result.identity,
     });
 
-    return attachAdminSessionCookie(response);
+    return attachAdminSessionCookie(response, result.identity);
   } catch (err) {
     return NextResponse.json(
       { error: (err as Error).message || "Admin login failed" },

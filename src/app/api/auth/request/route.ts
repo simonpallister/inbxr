@@ -1,11 +1,11 @@
 import { NextResponse } from "next/server";
 import {
-  ALLOWED_STAFF_DOMAIN,
   createAuthChallenge,
-  normalizeStaffEmail,
+  isLoginEmailAllowed,
 } from "@/lib/auth";
-import { getDomain } from "@/lib/db";
-import { sendStaffLoginEmail } from "@/lib/dotdigital";
+import { sendLoginEmail } from "@/lib/mailer";
+import { getAuthMode, isInitialized } from "@/lib/settings";
+import { normalizeUserEmail } from "@/lib/users";
 
 export const dynamic = "force-dynamic";
 
@@ -27,24 +27,48 @@ function resolvePublicOrigin(request: Request): string {
   try {
     return new URL(request.url).origin;
   } catch {
-    return `https://${getDomain()}`;
+    return "";
   }
 }
 
 export async function POST(request: Request) {
   try {
+    if (!isInitialized()) {
+      return NextResponse.json(
+        { error: "Complete the setup wizard first", setupRequired: true },
+        { status: 403 }
+      );
+    }
+
+    if (getAuthMode() !== "otp") {
+      return NextResponse.json(
+        { error: "Magic-code login is not enabled on this instance." },
+        { status: 400 }
+      );
+    }
+
     const body = (await request.json()) as {
       email?: string;
       nextPath?: string;
     };
 
-    const normalizedEmail = normalizeStaffEmail(body.email || "");
+    const normalizedEmail = normalizeUserEmail(body.email || "");
     if (!normalizedEmail) {
       return NextResponse.json(
         {
-          error: `Please enter a valid @${ALLOWED_STAFF_DOMAIN} email address.`,
+          error: "Please enter a valid email address.",
         },
         { status: 400 }
+      );
+    }
+
+    if (!isLoginEmailAllowed(normalizedEmail)) {
+      return NextResponse.json(
+        {
+          error:
+            "This email address is not allowed to sign in. Ask your administrator for access.",
+        },
+        { status: 403 }
       );
     }
 
@@ -57,13 +81,13 @@ export async function POST(request: Request) {
         ? body.nextPath
         : "/";
 
-    const magicUrl = new URL("/api/auth/verify", origin);
+    const magicUrl = new URL("/api/auth/verify", origin || "http://localhost:3000");
     magicUrl.searchParams.set("token", magicToken);
     if (nextPath !== "/") {
       magicUrl.searchParams.set("next", nextPath);
     }
 
-    const delivery = await sendStaffLoginEmail({
+    const delivery = await sendLoginEmail({
       toEmail: normalizedEmail,
       code,
       magicLinkUrl: magicUrl.toString(),

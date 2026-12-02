@@ -161,6 +161,21 @@ export function getDb(): DatabaseSync {
 
     CREATE INDEX IF NOT EXISTS idx_auth_challenges_token
       ON auth_challenges(token_hash);
+
+    CREATE TABLE IF NOT EXISTS users (
+      id TEXT PRIMARY KEY,
+      email TEXT NOT NULL UNIQUE,
+      password_hash TEXT,
+      role TEXT NOT NULL DEFAULT 'user',
+      otp_enabled INTEGER NOT NULL DEFAULT 0,
+      disabled INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS settings (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL
+    );
   `);
 
   // Ensure trashed_at column exists on emails for automatic daily trash cleanup
@@ -212,6 +227,32 @@ export function getDb(): DatabaseSync {
   return db;
 }
 
+/**
+ * The configured mail domain — read live from the `settings` table (managed
+ * by the setup wizard / admin console) with the MAIL_DOMAIN env var as a
+ * bootstrap fallback. Returns "" until configured; no default is assumed.
+ * Deliberately uncached so external changes (e.g. `npm run reset` wiping the
+ * database) are visible to a running server immediately.
+ */
+export function getDomain(): string {
+  let dbValue = "";
+  try {
+    const row = getDb()
+      .prepare("SELECT value FROM settings WHERE key = 'mail_domain'")
+      .get() as { value: string } | undefined;
+    dbValue = (row?.value || "").trim();
+  } catch {
+    // settings table not reachable — fall through to env
+  }
+
+  return (dbValue || process.env.MAIL_DOMAIN || "")
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//, "")
+    .replace(/^@/, "")
+    .replace(/\/.*$/, "");
+}
+
 export function parseRecipientAddress(rawAddress: string): {
   mailbox: string;
   subAddressTag: string | null;
@@ -234,19 +275,9 @@ export function parseRecipientAddress(rawAddress: string): {
   return {
     mailbox,
     subAddressTag,
-    cleanAddress: `${localPartRaw}@${domainPart}`,
+    // No configured domain → record the bare local part rather than a guess.
+    cleanAddress: domainPart ? `${localPartRaw}@${domainPart}` : localPartRaw,
   };
-}
-
-export function getDomain(): string {
-  return (
-    (process.env.MAIL_DOMAIN || "inbxr.cloud")
-      .trim()
-      .toLowerCase()
-      .replace(/^https?:\/\//, "")
-      .replace(/^@/, "")
-      .replace(/\/.*$/, "") || "inbxr.cloud"
-  );
 }
 
 export function touchMailbox(username: string): string {

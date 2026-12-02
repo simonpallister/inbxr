@@ -428,20 +428,20 @@ export function DemoControlsMenu({
               {staffEmail && onStaffSignOut && (
                 <button
                   type="button"
-                  title={`Signed in as ${staffEmail} — click to lock session`}
+                  title={`Signed in as ${staffEmail} — click to sign out`}
                   onClick={() => {
                     setAccountOpen(false);
                     onStaffSignOut();
                   }}
                   className="px-3.5 py-2.5 rounded-full bg-white hover:bg-red-50 text-xs font-medium text-[#5f6368] hover:text-[#b3261e] shadow-2xs transition-colors cursor-pointer"
                 >
-                  Lock
+                  Sign Out
                 </button>
               )}
             </div>
             {staffEmail && (
               <div className="mt-2 text-center text-[10px] text-[#5f6368] truncate">
-                Staff session: {staffEmail}
+                Signed in as {staffEmail}
               </div>
             )}
           </div>

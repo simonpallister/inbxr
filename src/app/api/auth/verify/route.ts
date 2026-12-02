@@ -4,7 +4,6 @@ import {
   verifyMagicTokenChallenge,
   verifyOtpChallenge,
 } from "@/lib/auth";
-import { getDomain } from "@/lib/db";
 
 export const dynamic = "force-dynamic";
 
@@ -26,7 +25,7 @@ function resolvePublicOrigin(request: Request): string {
   try {
     return new URL(request.url).origin;
   } catch {
-    return `https://${getDomain()}`;
+    return "http://localhost:3000";
   }
 }
 

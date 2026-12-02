@@ -2,8 +2,10 @@
 
 import React, { useState, useEffect, useCallback, useMemo } from "react";
 import type { MailboxSummary } from "@/lib/db";
+import type { AuthMode } from "@/lib/settings";
 import {
   parseMailboxSegment,
+  parseMailboxPath,
   getMailboxPath,
   formatMailboxTitle,
 } from "@/lib/mailbox-url";
@@ -13,6 +15,7 @@ import { InboxShell } from "@/components/InboxShell";
 interface MailClientAppProps {
   initialMailbox?: string | null;
   initialStaffEmail?: string | null;
+  initialAuthMode?: AuthMode;
 }
 
 const RECENT_MAILBOXES_STORAGE_KEY = "inbxr_recent_mailboxes";
@@ -56,12 +59,10 @@ function saveLocalRecentMailbox(mailbox: string): string[] {
 function resolveMailboxFromWindow(): string | null {
   if (typeof window === "undefined") return null;
 
-  const pathname = window.location.pathname;
-  if (pathname && pathname !== "/") {
-    const firstSegment = pathname.replace(/^\/+/, "").split("/")[0];
-    const parsedFromPath = parseMailboxSegment(firstSegment);
-    if (parsedFromPath) return parsedFromPath;
-  }
+  // Only /m/{name} paths are mailboxes — everything else (app routes, stray
+  // crawler paths) is ignored.
+  const parsedFromPath = parseMailboxPath(window.location.pathname);
+  if (parsedFromPath) return parsedFromPath;
 
   const params = new URLSearchParams(window.location.search);
   const queryCandidate =
@@ -80,19 +81,25 @@ function resolveMailboxFromWindow(): string | null {
 export function MailClientApp({
   initialMailbox = null,
   initialStaffEmail = null,
+  initialAuthMode = "open",
 }: MailClientAppProps) {
   const [staffEmail, setStaffEmail] = useState<string | null>(
     initialStaffEmail
   );
+  const [authMode, setAuthMode] = useState<AuthMode>(initialAuthMode);
   const [activeMailbox, setActiveMailbox] = useState<string | null>(
     initialMailbox
   );
   const [hydrated, setHydrated] = useState(Boolean(initialMailbox));
-  const [domain, setDomain] = useState("inbxr.cloud");
+  const [domain, setDomain] = useState("");
   const [serverMailboxes, setServerMailboxes] = useState<MailboxSummary[]>([]);
   const [localRecentNames, setLocalRecentNames] = useState<string[]>([]);
   const [allUnreadCount, setAllUnreadCount] = useState(0);
   const [allTotalCount, setAllTotalCount] = useState(0);
+
+  /** Whether the client can proceed to inbox selection at all. */
+  const canEnter =
+    authMode === "open" ? true : Boolean(staffEmail);
 
   const fetchMailboxes = useCallback(async () => {
     try {
@@ -135,24 +142,28 @@ export function MailClientApp({
       }
     } else {
       setActiveMailbox(null);
+      if (window.location.pathname.startsWith("/m")) {
+        window.history.replaceState(null, "", "/");
+      }
     }
 
-    if (staffEmail) {
-      fetchMailboxes();
-    } else {
-      fetch("/api/auth/session")
-        .then((r) => r.json())
-        .then((d) => {
-          if (d?.domain) setDomain(d.domain);
-          if (d?.authenticated && d?.email) {
-            setStaffEmail(d.email);
-            fetchMailboxes();
-          }
-        })
-        .catch(() => {});
-    }
+    fetch("/api/auth/session")
+      .then((r) => r.json())
+      .then((d) => {
+        if (d?.domain) setDomain(d.domain);
+        if (d?.authMode) setAuthMode(d.authMode);
+        if (d?.authenticated && d?.email && !d?.open) {
+          setStaffEmail(d.email);
+          fetchMailboxes();
+        } else if (d?.open) {
+          // Open access mode: no personal session, but entry is allowed.
+          setStaffEmail(null);
+          fetchMailboxes();
+        }
+      })
+      .catch(() => {});
     setHydrated(true);
-  }, [initialMailbox, staffEmail, fetchMailboxes]);
+  }, [initialMailbox, fetchMailboxes]);
 
   useEffect(() => {
     const handlePopState = () => {
@@ -161,19 +172,19 @@ export function MailClientApp({
       if (fromUrl && fromUrl !== "__all__") {
         setLocalRecentNames(saveLocalRecentMailbox(fromUrl));
       }
-      if (staffEmail) {
+      if (staffEmail || authMode === "open") {
         fetchMailboxes();
       }
     };
     window.addEventListener("popstate", handlePopState);
     return () => window.removeEventListener("popstate", handlePopState);
-  }, [staffEmail, fetchMailboxes]);
+  }, [staffEmail, authMode, fetchMailboxes]);
 
   useEffect(() => {
-    if (!activeMailbox || !staffEmail) {
+    if (!activeMailbox || !(staffEmail || authMode === "open")) {
       document.title = formatMailboxTitle(null, 0);
     }
-  }, [activeMailbox, staffEmail]);
+  }, [activeMailbox, staffEmail, authMode]);
 
   const handleLoginOrSwitch = async (username: string) => {
     const target =
@@ -196,7 +207,7 @@ export function MailClientApp({
     }
     setActiveMailbox(null);
     document.title = formatMailboxTitle(null, 0);
-    if (staffEmail) {
+    if (staffEmail || authMode === "open") {
       fetchMailboxes();
     }
   };
@@ -251,12 +262,13 @@ export function MailClientApp({
     return <div className="h-screen w-screen bg-[#f0f4f9]" />;
   }
 
-  if (!staffEmail || !activeMailbox) {
+  if (!canEnter || !activeMailbox) {
     return (
       <LoginScreen
         domain={domain}
         staffEmail={staffEmail}
-        pendingMailbox={!staffEmail ? activeMailbox : null}
+        authMode={authMode}
+        pendingMailbox={canEnter ? null : activeMailbox}
         onAuthenticated={handleStaffAuthenticated}
         onStaffSignOut={handleStaffSignOut}
         onLogin={handleLoginOrSwitch}
@@ -274,7 +286,7 @@ export function MailClientApp({
       allTotalCount={allTotalCount}
       onSwitchMailbox={handleLoginOrSwitch}
       onLogout={handleCloseInbox}
-      onStaffSignOut={handleStaffSignOut}
+      onStaffSignOut={staffEmail ? handleStaffSignOut : undefined}
       onRefreshMailboxes={fetchMailboxes}
     />
   );

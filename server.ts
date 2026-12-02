@@ -5,6 +5,11 @@ import { parse } from "node:url";
 import next from "next";
 import { SMTPServer } from "smtp-server";
 import { emptyTrashEmails } from "./src/lib/db.ts";
+import {
+  getWebhookSecret,
+  isInitialized,
+  migrateLegacyInstance,
+} from "./src/lib/settings.ts";
 
 // Pre-load .env with Node's native parser (or literal line parser) so '$' in passwords isn't stripped by @next/env dotenv-expand
 const localEnvPath = path.join(process.cwd(), ".env");
@@ -40,6 +45,20 @@ const app = next({ dev, hostname, port });
 const handle = app.getRequestHandler();
 
 async function bootstrap() {
+  // Import legacy env-based configuration into the settings table before
+  // anything reads it (existing installs skip the setup wizard).
+  migrateLegacyInstance();
+
+  if (!isInitialized()) {
+    console.warn(
+      `\n*********************************************************\n` +
+        `*  SETUP INCOMPLETE — this inbxr instance is unclaimed.  *\n` +
+        `*  Anyone who reaches it can complete setup and lock     *\n` +
+        `*  you out. Open /setup now to configure it.             *\n` +
+        `*********************************************************\n`
+    );
+  }
+
   await app.prepare();
 
   const webServer = http.createServer((req, res) => {
@@ -87,8 +106,11 @@ async function bootstrap() {
           if (recipients.length > 0) {
             headers["x-envelope-to"] = recipients.join(", ");
           }
-          if (process.env.WEBHOOK_SECRET) {
-            headers["x-webhook-secret"] = process.env.WEBHOOK_SECRET;
+          // Settings-store secret (admin-managed) with env fallback so the
+          // internal hop keeps working across secret rotations.
+          const internalSecret = getWebhookSecret();
+          if (internalSecret) {
+            headers["x-webhook-secret"] = internalSecret;
           }
 
           const res = await fetch(`http://127.0.0.1:${port}/api/inbound`, {

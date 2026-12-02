@@ -3,23 +3,40 @@ import fs from "node:fs";
 import path from "node:path";
 import { NextResponse } from "next/server";
 import { getDb } from "@/lib/db";
+import { getAuthMode, isInitialized } from "@/lib/settings";
+import {
+  getUserByEmail,
+  isOtpAllowed,
+  normalizeUserEmail,
+  verifyPasswordHash,
+} from "@/lib/users";
+
+function setupRequiredResponse(): NextResponse {
+  return NextResponse.json(
+    { error: "Complete the setup wizard first", setupRequired: true },
+    { status: 403 }
+  );
+}
 
 export const SESSION_COOKIE_NAME = "inbxr_session";
 export const ADMIN_COOKIE_NAME = "inbxr_admin_session";
 export const SESSION_MAX_AGE_SECONDS = 90 * 24 * 60 * 60; // 90 days
 export const CHALLENGE_TTL_MS = 10 * 60 * 1000; // 10 minutes
 export const MAX_VERIFY_ATTEMPTS = 5;
-export const ALLOWED_STAFF_DOMAIN = "dotdigital.com";
 
 export interface StaffSession {
   email: string;
   iat: number;
   exp: number;
   isAdmin?: boolean;
+  /** How the session was granted: a real login or the pre-setup open mode. */
+  open?: boolean;
 }
 
 export interface AdminSession {
   role: "admin";
+  /** "env-admin" when authenticated via ADMIN_PASSWORD, else the user's email. */
+  email: string;
   iat: number;
   exp: number;
 }
@@ -78,30 +95,6 @@ export function getInternalInboundSecret(): string {
   return globalThis.__inbxrInternalInboundSecret;
 }
 
-export function normalizeStaffEmail(input: string): string | null {
-  const raw = input.trim().toLowerCase();
-  if (!raw) return null;
-
-  let email = raw;
-  if (!email.includes("@")) {
-    email = `${email}@${ALLOWED_STAFF_DOMAIN}`;
-  }
-
-  const parts = email.split("@");
-  if (parts.length !== 2) return null;
-
-  const [localPart, domainPart] = parts;
-  if (domainPart !== ALLOWED_STAFF_DOMAIN) {
-    return null;
-  }
-
-  if (!/^[a-z0-9._+-]{1,64}$/.test(localPart)) {
-    return null;
-  }
-
-  return `${localPart}@${ALLOWED_STAFF_DOMAIN}`;
-}
-
 function sha256Hex(value: string): string {
   return crypto.createHash("sha256").update(value).digest("hex");
 }
@@ -153,22 +146,17 @@ export function verifySessionToken(
     if (!decoded.email || typeof decoded.exp !== "number" || decoded.exp < nowSec) {
       return null;
     }
-    if (
-      !decoded.isAdmin &&
-      !decoded.email.endsWith(`@${ALLOWED_STAFF_DOMAIN}`)
-    ) {
-      return null;
-    }
     return decoded;
   } catch {
     return null;
   }
 }
 
-export function createAdminSessionToken(): string {
+export function createAdminSessionToken(email: string): string {
   const nowSec = Math.floor(Date.now() / 1000);
   const payload: AdminSession = {
     role: "admin",
+    email,
     iat: nowSec,
     exp: nowSec + SESSION_MAX_AGE_SECONDS,
   };
@@ -215,28 +203,6 @@ export function verifyAdminSessionToken(
   }
 }
 
-export function getStaffOrAdminSessionFromCookies(cookieStore: {
-  get(name: string): { value: string } | undefined;
-}): StaffSession | null {
-  const staff = verifySessionToken(
-    cookieStore.get(SESSION_COOKIE_NAME)?.value
-  );
-  if (staff) return staff;
-
-  const admin = verifyAdminSessionToken(
-    cookieStore.get(ADMIN_COOKIE_NAME)?.value
-  );
-  if (admin) {
-    return {
-      email: "admin@inbxr.cloud",
-      iat: admin.iat,
-      exp: admin.exp,
-      isAdmin: true,
-    };
-  }
-  return null;
-}
-
 export function parseCookieHeader(
   cookieHeader: string | null
 ): Record<string, string> {
@@ -257,17 +223,30 @@ export function parseCookieHeader(
   return result;
 }
 
-export function getStaffSessionFromRequest(
-  request: Request
+/**
+ * Pre-setup (`open` mode) synthetic session: lets new installs evaluate the
+ * product before completing the setup wizard, while keeping the session API
+ * shape identical for the rest of the app.
+ */
+function syntheticOpenSession(): StaffSession {
+  return {
+    email: "open-access@inbxr.local",
+    iat: 0,
+    exp: 0,
+    open: true,
+  };
+}
+
+function staffSessionFromCookies(
+  cookies: Record<string, string | undefined>
 ): StaffSession | null {
-  const cookies = parseCookieHeader(request.headers.get("cookie"));
   const staff = verifySessionToken(cookies[SESSION_COOKIE_NAME]);
   if (staff) return staff;
 
   const admin = verifyAdminSessionToken(cookies[ADMIN_COOKIE_NAME]);
   if (admin) {
     return {
-      email: "admin@inbxr.cloud",
+      email: admin.email === "env-admin" ? "admin" : admin.email,
       iat: admin.iat,
       exp: admin.exp,
       isAdmin: true,
@@ -276,11 +255,75 @@ export function getStaffSessionFromRequest(
   return null;
 }
 
+export function getStaffOrAdminSessionFromCookies(cookieStore: {
+  get(name: string): { value: string } | undefined;
+}): StaffSession | null {
+  const session = staffSessionFromCookies({
+    [SESSION_COOKIE_NAME]: cookieStore.get(SESSION_COOKIE_NAME)?.value,
+    [ADMIN_COOKIE_NAME]: cookieStore.get(ADMIN_COOKIE_NAME)?.value,
+  });
+  if (session) return session;
+
+  if (getAuthMode() === "open") {
+    return syntheticOpenSession();
+  }
+  return null;
+}
+
+export function getStaffSessionFromRequest(
+  request: Request
+): StaffSession | null {
+  const cookies = parseCookieHeader(request.headers.get("cookie"));
+  const session = staffSessionFromCookies(cookies);
+  if (session) return session;
+
+  if (getAuthMode() === "open") {
+    return syntheticOpenSession();
+  }
+  return null;
+}
+
+function adminSessionFromCookies(
+  cookies: Record<string, string | undefined>
+): AdminSession | null {
+  const admin = verifyAdminSessionToken(cookies[ADMIN_COOKIE_NAME]);
+  if (!admin) return null;
+
+  // User-backed admin sessions are re-checked against the database so that
+  // disabling, deleting or demoting a user revokes console access
+  // immediately. The "env-admin" identity (ADMIN_PASSWORD fallback) is
+  // independent of the users table by design.
+  if (admin.email !== "env-admin") {
+    const user = getUserByEmail(admin.email);
+    if (!user || user.disabled || user.role !== "admin") {
+      return null;
+    }
+  }
+  return admin;
+}
+
 export function getAdminSessionFromRequest(
   request: Request
 ): AdminSession | null {
   const cookies = parseCookieHeader(request.headers.get("cookie"));
-  return verifyAdminSessionToken(cookies[ADMIN_COOKIE_NAME]);
+  const adminCookie = adminSessionFromCookies(cookies);
+  if (adminCookie) return adminCookie;
+
+  // A signed-in user whose account has the admin role also unlocks the
+  // admin console (e.g. logged in via the main OTP/password screen).
+  const staff = verifySessionToken(cookies[SESSION_COOKIE_NAME]);
+  if (staff && !staff.open) {
+    const user = getUserByEmail(staff.email);
+    if (user && user.role === "admin" && !user.disabled) {
+      return {
+        role: "admin",
+        email: user.email,
+        iat: staff.iat,
+        exp: staff.exp,
+      };
+    }
+  }
+  return null;
 }
 
 export function requireAdminAuth(
@@ -288,6 +331,9 @@ export function requireAdminAuth(
 ):
   | { session: AdminSession; errorResponse?: undefined }
   | { session?: undefined; errorResponse: NextResponse } {
+  if (!isInitialized()) {
+    return { errorResponse: setupRequiredResponse() };
+  }
   const session = getAdminSessionFromRequest(request);
   if (!session) {
     return {
@@ -342,8 +388,70 @@ export function verifyAdminPassword(providedPassword: string): boolean {
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
-export function attachAdminSessionCookie(response: NextResponse): NextResponse {
-  const token = createAdminSessionToken();
+/**
+ * Authenticates an admin-console login.
+ * - `{ password }` only → ADMIN_PASSWORD environment fallback.
+ * - `{ email, password }` → a user record with the admin role.
+ */
+export function verifyAdminLogin(
+  email: string | undefined,
+  password: string
+): { ok: true; identity: string } | { ok: false; error: string } {
+  const suppliedEmail = (email || "").trim();
+
+  if (!suppliedEmail) {
+    if (verifyAdminPassword(password)) {
+      return { ok: true, identity: "env-admin" };
+    }
+    return {
+      ok: false,
+      error:
+        "Invalid admin password, or email required if using an admin user account.",
+    };
+  }
+
+  const user = getUserByEmail(suppliedEmail);
+  if (!user || user.disabled || user.role !== "admin" || !user.passwordHash) {
+    return { ok: false, error: "Invalid admin credentials." };
+  }
+  if (!verifyPasswordHash(password, user.passwordHash)) {
+    return { ok: false, error: "Invalid admin credentials." };
+  }
+  return { ok: true, identity: user.email };
+}
+
+/**
+ * Main-app password login (auth mode: password). Verifies an enabled user
+ * record with a password set.
+ */
+export function verifyUserPasswordLogin(
+  email: string,
+  password: string
+): { ok: true; email: string } | { ok: false; error: string } {
+  const normalized = normalizeUserEmail(email);
+  if (!normalized) {
+    return { ok: false, error: "Enter a valid email address" };
+  }
+  const user = getUserByEmail(normalized);
+  if (!user || user.disabled || !user.passwordHash) {
+    return { ok: false, error: "Invalid email or password." };
+  }
+  if (!verifyPasswordHash(password, user.passwordHash)) {
+    return { ok: false, error: "Invalid email or password." };
+  }
+  return { ok: true, email: user.email };
+}
+
+/** Is this email allowed to request an OTP login (domain or user allowlist)? */
+export function isLoginEmailAllowed(email: string): boolean {
+  return isOtpAllowed(email);
+}
+
+export function attachAdminSessionCookie(
+  response: NextResponse,
+  email: string
+): NextResponse {
+  const token = createAdminSessionToken(email);
   const isProd = process.env.NODE_ENV === "production";
   response.cookies.set(ADMIN_COOKIE_NAME, token, {
     httpOnly: true,
@@ -370,6 +478,9 @@ export function clearAdminSessionCookie(response: NextResponse): NextResponse {
 export function requireStaffAuth(
   request: Request
 ): { session: StaffSession; errorResponse?: undefined } | { session?: undefined; errorResponse: NextResponse } {
+  if (!isInitialized()) {
+    return { errorResponse: setupRequiredResponse() };
+  }
   const session = getStaffSessionFromRequest(request);
   if (!session) {
     return {
@@ -462,11 +573,14 @@ export function verifyOtpChallenge(
   rawEmail: string,
   rawCode: string
 ): { ok: true; email: string } | { ok: false; error: string } {
-  const email = normalizeStaffEmail(rawEmail);
+  const email = normalizeUserEmail(rawEmail);
   const code = rawCode.replace(/\s+/g, "").trim();
 
   if (!email) {
-    return { ok: false, error: "Invalid @dotdigital.com email address" };
+    return { ok: false, error: "Enter a valid email address" };
+  }
+  if (!isOtpAllowed(email)) {
+    return { ok: false, error: "This email is not allowed to sign in" };
   }
   if (!/^\d{6}$/.test(code)) {
     return { ok: false, error: "Enter a valid 6-digit verification code" };
@@ -566,3 +680,5 @@ export function verifyMagicTokenChallenge(
 
   return { ok: true, email: row.email };
 }
+
+export { isInitialized };

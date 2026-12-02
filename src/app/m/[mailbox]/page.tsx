@@ -1,9 +1,11 @@
 import React from "react";
 import type { Metadata } from "next";
 import { cookies } from "next/headers";
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import { getStaffOrAdminSessionFromCookies } from "@/lib/auth";
+import { isInitialized } from "@/lib/settings";
 import { listEmails } from "@/lib/db";
+import { getAuthMode } from "@/lib/settings";
 import {
   parseMailboxSegment,
   formatMailboxTitle,
@@ -25,8 +27,11 @@ export async function generateMetadata({
     return { title: "inbxr" };
   }
 
-  const cookieStore = await cookies();
-  const session = getStaffOrAdminSessionFromCookies(cookieStore);
+  if (!isInitialized()) {
+    return { title: "Setup – inbxr" };
+  }
+
+  const session = getStaffOrAdminSessionFromCookies(await cookies());
   if (!session) {
     return { title: "Sign in – inbxr" };
   }
@@ -44,6 +49,10 @@ export async function generateMetadata({
 }
 
 export default async function MailboxPage({ params }: MailboxPageProps) {
+  if (!isInitialized()) {
+    redirect("/setup");
+  }
+
   const { mailbox } = await params;
   const parsed = parseMailboxSegment(mailbox);
 
@@ -57,7 +66,8 @@ export default async function MailboxPage({ params }: MailboxPageProps) {
   return (
     <MailClientApp
       initialMailbox={parsed}
-      initialStaffEmail={session?.email || null}
+      initialStaffEmail={session?.open ? null : session?.email || null}
+      initialAuthMode={getAuthMode()}
     />
   );
 }
