@@ -246,7 +246,7 @@ function staffSessionFromCookies(
   const admin = verifyAdminSessionToken(cookies[ADMIN_COOKIE_NAME]);
   if (admin) {
     return {
-      email: admin.email === "env-admin" ? "admin" : admin.email,
+      email: !admin.email || admin.email === "env-admin" ? "admin" : admin.email,
       iat: admin.iat,
       exp: admin.exp,
       isAdmin: true,
@@ -293,7 +293,9 @@ function adminSessionFromCookies(
   // disabling, deleting or demoting a user revokes console access
   // immediately. The "env-admin" identity (ADMIN_PASSWORD fallback) is
   // independent of the users table by design.
-  if (admin.email !== "env-admin") {
+  // Old builds minted admin tokens without an email claim; treat them as
+  // env-admin so a stale cookie can't crash getUserByEmail(undefined).
+  if (admin.email && admin.email !== "env-admin") {
     const user = getUserByEmail(admin.email);
     if (!user || user.disabled || user.role !== "admin") {
       return null;
