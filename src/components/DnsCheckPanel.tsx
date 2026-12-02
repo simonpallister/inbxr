@@ -197,14 +197,15 @@ export function DnsCheckPanel({ domain, check, autoRun = true }: DnsCheckPanelPr
         </div>
       )}
 
-      {/* Suggested records when missing — apex pattern, no subdomain */}
-      {result && result.missing && (
+      {/* What the records should be — shown in every not-ok state */}
+      {result && !result.ok && !result.error && (
         <div className="space-y-1.5">
           <div className="flex items-center gap-1.5 text-[11px] text-[#444746]">
             <Clock className="w-3.5 h-3.5 text-amber-600" />
             <span>
-              No MX records found yet. Add these at your DNS provider (then
-              re-check — propagation can take minutes to hours):
+              {result.missing
+                ? "No MX records found yet. Add these at your DNS provider (then re-check — propagation can take minutes to hours):"
+                : "Set these records at your DNS provider so mail for this domain reaches this server:"}
             </span>
           </div>
           {suggestionRecords.map((record) => (
