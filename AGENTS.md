@@ -37,5 +37,5 @@
 - **VPS Location**: `/opt/inbxr` on host `187.127.122.191` (accessible via `ssh-vps` MCP tools)
 - **Container & Ports**: `docker-compose.yml` runs container `inbxr` mapping `127.0.0.1:3010->3000` (HTTP) and `0.0.0.0:25->25` (SMTP), with SQLite persisted in `/opt/inbxr/data/mail.db`. Docker `HEALTHCHECK` hits `/api/health`.
 - **Reverse Proxy**: Host-level Caddy (`/etc/caddy/Caddyfile`, admin API on `127.0.0.1:2019`) proxies `inbxr.cloud` to `localhost:3010` with `flush_interval -1` on `/api/stream*`.
-- **Deploying updates**: Push a tag (`git tag vX.Y.Z && git push origin vX.Y.Z`) — GitHub Actions publishes `simonpallister/inbxr:{X.Y.Z,latest}` to Docker Hub, and Watchtower on the VPS auto-updates within 5 min. Manual: `cd /opt/inbxr && docker compose pull && docker compose up -d`. Rollback: pin a version tag in compose.
+- **Deploying updates**: Push a tag (`git tag vX.Y.Z && git push origin vX.Y.Z`) — GitHub Actions publishes `spalli/inbxr:{X.Y.Z,latest}` to Docker Hub, and Watchtower on the VPS auto-updates within 5 min. Manual: `cd /opt/inbxr && docker compose pull && docker compose up -d`. Rollback: pin a version tag in compose.
 - **Docs for users live in `docs/`**: deployment.md, authentication.md, configuration.md, api.md, development.md. README is the product pitch + quick start.

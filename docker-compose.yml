@@ -1,6 +1,6 @@
 services:
   inbxr:
-    image: simonpallister/inbxr:latest
+    image: spalli/inbxr:latest
     container_name: inbxr
     restart: unless-stopped
     labels:

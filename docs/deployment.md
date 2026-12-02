@@ -152,7 +152,7 @@ SMTP_FROM=inbxr@yourdomain.com
 ### Upgrades
 
 Releases are tagged (`v1.2.3`), published to Docker Hub by GitHub Actions
-(`simonpallister/inbxr:{1.2.3,latest}`), and pulled automatically by the
+(`spalli/inbxr:{1.2.3,latest}`), and pulled automatically by the
 bundled `watchtower` service (checks every 5 minutes, recreates only
 labelled containers). To update manually instead:
 
@@ -163,7 +163,7 @@ docker compose up -d
 ```
 
 To roll back, pin the previous version in `docker-compose.yml`
-(`image: simonpallister/inbxr:1.2.2`) and `docker compose up -d`.
+(`image: spalli/inbxr:1.2.2`) and `docker compose up -d`.
 
 SQLite migrations are applied automatically at startup (columns/tables are
 added idempotently).
