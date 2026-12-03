@@ -178,6 +178,31 @@ export function AdminSettingsPanel({ domain }: { domain: string }) {
     setTestingSmtp(true);
     setError("");
     try {
+      // Save the draft SMTP config first — testing unsaved fields always
+      // reported "SMTP is not configured" no matter what was typed.
+      if (draftSmtpHost.trim()) {
+        const saveRes = await fetch("/api/admin/settings", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            smtp: {
+              host: draftSmtpHost.trim(),
+              ...(draftSmtpPort.trim()
+                ? { port: Number(draftSmtpPort) || 587 }
+                : {}),
+              secure: draftSmtpSecure,
+              user: draftSmtpUser.trim(),
+              ...(draftSmtpPass ? { pass: draftSmtpPass } : {}),
+              ...(draftSmtpFrom.trim() ? { from: draftSmtpFrom.trim() } : {}),
+            },
+          }),
+        });
+        const saveData = await saveRes.json();
+        if (!saveRes.ok) {
+          setError(saveData.error || "Failed to save SMTP settings");
+          return;
+        }
+      }
       const res = await fetch("/api/admin/settings/test-smtp", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
