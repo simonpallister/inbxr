@@ -304,15 +304,11 @@ function adminSessionFromCookies(
   return admin;
 }
 
-export function getAdminSessionFromRequest(
-  request: Request
+// A signed-in user whose account has the admin role also unlocks the
+// admin console (e.g. logged in via the main OTP/password screen).
+function staffAdminSessionFromCookies(
+  cookies: Record<string, string | undefined>
 ): AdminSession | null {
-  const cookies = parseCookieHeader(request.headers.get("cookie"));
-  const adminCookie = adminSessionFromCookies(cookies);
-  if (adminCookie) return adminCookie;
-
-  // A signed-in user whose account has the admin role also unlocks the
-  // admin console (e.g. logged in via the main OTP/password screen).
   const staff = verifySessionToken(cookies[SESSION_COOKIE_NAME]);
   if (staff && !staff.open) {
     const user = getUserByEmail(staff.email);
@@ -326,6 +322,28 @@ export function getAdminSessionFromRequest(
     }
   }
   return null;
+}
+
+export function getAdminSessionFromRequest(
+  request: Request
+): AdminSession | null {
+  const cookies = parseCookieHeader(request.headers.get("cookie"));
+  return (
+    adminSessionFromCookies(cookies) ?? staffAdminSessionFromCookies(cookies)
+  );
+}
+
+/** Same admin check as getAdminSessionFromRequest for server components. */
+export function getAdminSessionFromCookieStore(cookieStore: {
+  get(name: string): { value: string } | undefined;
+}): AdminSession | null {
+  const cookies = {
+    [SESSION_COOKIE_NAME]: cookieStore.get(SESSION_COOKIE_NAME)?.value,
+    [ADMIN_COOKIE_NAME]: cookieStore.get(ADMIN_COOKIE_NAME)?.value,
+  };
+  return (
+    adminSessionFromCookies(cookies) ?? staffAdminSessionFromCookies(cookies)
+  );
 }
 
 export function requireAdminAuth(
