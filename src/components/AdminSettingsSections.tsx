@@ -13,9 +13,9 @@ import {
   Database,
   Send,
   Webhook,
-  Copy,
   Eye,
   EyeOff,
+  Trash2,
 } from "lucide-react";
 import type { AuthMode, ReceiveMethod } from "@/lib/settings";
 import type { DnsCheckResult } from "@/components/DnsCheckPanel";
@@ -33,6 +33,10 @@ interface RuntimeConfigResponse {
   smtpSource: "database" | "env" | "none";
   webhookSecretConfigured: boolean;
   adminPasswordEnvConfigured: boolean;
+  cleanup?: {
+    emptyTrashFreq: "hourly" | "daily" | "weekly" | "off";
+    retentionDays: number;
+  };
   envRuntime?: {
     envOnly: Array<{ key: string; value?: string; configured?: boolean; note: string }>;
     fallbacks: Array<{ key: string; value?: string | null; configured?: boolean; note: string }>;
@@ -63,32 +67,27 @@ const MODE_OPTIONS: Array<{
   },
 ];
 
-export function AdminSettingsPanel({ domain }: { domain: string }) {
+const FREQ_OPTIONS: Array<{
+  id: "hourly" | "daily" | "weekly" | "off";
+  label: string;
+}> = [
+  { id: "hourly", label: "Hourly" },
+  { id: "daily", label: "Daily" },
+  { id: "weekly", label: "Weekly" },
+  { id: "off", label: "Off" },
+];
+
+/**
+ * Shared config loading/saving for the per-section settings pages. The
+ * /api/admin/settings PUT accepts partial payloads, so each section only
+ * sends the fields it owns.
+ */
+function useAdminSettings() {
   const [config, setConfig] = useState<RuntimeConfigResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
-
-  // Draft edit state
-  const [draftDomain, setDraftDomain] = useState(domain);
-  const [draftReceiveMethod, setDraftReceiveMethod] =
-    useState<ReceiveMethod>("mx");
-  const [draftMode, setDraftMode] = useState<AuthMode>("otp");
-  const [draftOtpDomain, setDraftOtpDomain] = useState("");
-  const [draftSmtpHost, setDraftSmtpHost] = useState("");
-  const [draftSmtpPort, setDraftSmtpPort] = useState("587");
-  const [draftSmtpSecure, setDraftSmtpSecure] = useState(false);
-  const [draftSmtpUser, setDraftSmtpUser] = useState("");
-  const [draftSmtpPass, setDraftSmtpPass] = useState("");
-  const [draftSmtpFrom, setDraftSmtpFrom] = useState("");
-  const [draftSmtpTestRecipient, setDraftSmtpTestRecipient] = useState("");
-  const [testingSmtp, setTestingSmtp] = useState(false);
-
-  // Webhook secret display state
-  const [secretVisible, setSecretVisible] = useState(false);
-  const [secretValue, setSecretValue] = useState<string | null>(null);
-  const [secretBusy, setSecretBusy] = useState(false);
 
   const loadConfig = useCallback(async () => {
     setLoading(true);
@@ -99,15 +98,7 @@ export function AdminSettingsPanel({ domain }: { domain: string }) {
         return;
       }
       if (!res.ok) return;
-      const data = (await res.json()) as RuntimeConfigResponse;
-      setConfig(data);
-      setDraftDomain(data.mailDomain);
-      setDraftReceiveMethod(data.receiveMethod);
-      setDraftMode(data.authMode);
-      setDraftOtpDomain(data.otpDomain || "");
-      setDraftSmtpHost(data.smtpHost || "");
-      setDraftSmtpPort(data.smtpHost ? "" : "587");
-      setDraftSmtpFrom(data.smtpFrom || "");
+      setConfig((await res.json()) as RuntimeConfigResponse);
     } finally {
       setLoading(false);
     }
@@ -122,6 +113,121 @@ export function AdminSettingsPanel({ domain }: { domain: string }) {
     setTimeout(() => setNotice(""), 3000);
   };
 
+  const save = useCallback(
+    async (
+      payload: Record<string, unknown>,
+      message = "Settings saved"
+    ): Promise<boolean> => {
+      setSaving(true);
+      setError("");
+      try {
+        const res = await fetch("/api/admin/settings", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          setError(data.error || "Failed to save settings");
+          return false;
+        }
+        flash(message);
+        await loadConfig();
+        return true;
+      } catch {
+        setError("Network error while saving settings");
+        return false;
+      } finally {
+        setSaving(false);
+      }
+    },
+    [loadConfig]
+  );
+
+  return { config, loading, saving, notice, error, setError, flash, loadConfig, save };
+}
+
+function SettingsBanners({ notice, error }: { notice: string; error: string }) {
+  return (
+    <>
+      {notice && (
+        <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-3.5 py-2.5 text-xs text-emerald-800">
+          {notice}
+        </div>
+      )}
+      {error && (
+        <div className="rounded-xl bg-red-50 border border-red-200 px-3.5 py-2.5 text-xs text-[#b3261e]">
+          {error}
+        </div>
+      )}
+    </>
+  );
+}
+
+function SettingsSectionHeader({
+  title,
+  description,
+  loading,
+  saving,
+  onRefresh,
+  onSave,
+}: {
+  title: string;
+  description: string;
+  loading: boolean;
+  saving?: boolean;
+  onRefresh: () => void;
+  onSave?: () => void;
+}) {
+  return (
+    <div className="flex items-start justify-between gap-3">
+      <div>
+        <h2 className="text-lg font-semibold text-[#1f1f1f]">{title}</h2>
+        <p className="text-xs text-[#444746] mt-0.5">{description}</p>
+      </div>
+      <div className="flex items-center gap-2 shrink-0">
+        <button
+          type="button"
+          onClick={onRefresh}
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-[#dadce0] bg-white hover:bg-[#f8fafd] text-xs font-medium text-[#3c4043] cursor-pointer"
+        >
+          <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
+          <span>Refresh</span>
+        </button>
+        {onSave && (
+          <button
+            type="button"
+            onClick={onSave}
+            disabled={saving}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-[#0b57d0] hover:bg-[#0842a0] disabled:opacity-60 text-white text-xs font-medium cursor-pointer"
+          >
+            <Save className="w-3.5 h-3.5" />
+            <span>{saving ? "Saving..." : "Save Settings"}</span>
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export function AdminSettingsDomainsSection() {
+  const { config, loading, saving, notice, error, setError, flash, loadConfig, save } =
+    useAdminSettings();
+  const [draftDomain, setDraftDomain] = useState("");
+  const [draftReceiveMethod, setDraftReceiveMethod] =
+    useState<ReceiveMethod>("mx");
+
+  // Webhook secret display state
+  const [secretVisible, setSecretVisible] = useState(false);
+  const [secretValue, setSecretValue] = useState<string | null>(null);
+  const [secretBusy, setSecretBusy] = useState(false);
+
+  useEffect(() => {
+    if (!config) return;
+    setDraftDomain(config.mailDomain);
+    setDraftReceiveMethod(config.receiveMethod);
+  }, [config]);
+
   const adminDnsCheck = useCallback(
     async (ip?: string): Promise<DnsCheckResult> => {
       const params = new URLSearchParams({ domain: draftDomain.trim() });
@@ -133,97 +239,8 @@ export function AdminSettingsPanel({ domain }: { domain: string }) {
     [draftDomain]
   );
 
-  const handleSave = async () => {
-    setSaving(true);
-    setError("");
-    try {
-      const smtpUpdate: Record<string, unknown> = {};
-      if (draftSmtpHost.trim()) {
-        smtpUpdate.host = draftSmtpHost.trim();
-        if (draftSmtpPort.trim()) smtpUpdate.port = Number(draftSmtpPort) || 587;
-        smtpUpdate.secure = draftSmtpSecure;
-        smtpUpdate.user = draftSmtpUser.trim();
-        if (draftSmtpPass) smtpUpdate.pass = draftSmtpPass;
-        if (draftSmtpFrom.trim()) smtpUpdate.from = draftSmtpFrom.trim();
-      } else if (config?.smtpSource === "database") {
-        smtpUpdate.host = null; // clear DB-stored config
-      }
-
-      const res = await fetch("/api/admin/settings", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          authMode: draftMode,
-          otpDomain: draftOtpDomain,
-          mailDomain: draftDomain.trim(),
-          receiveMethod: draftReceiveMethod,
-          smtp: smtpUpdate,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setError(data.error || "Failed to save settings");
-        return;
-      }
-      flash("Settings saved");
-      await loadConfig();
-    } catch {
-      setError("Network error while saving settings");
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const handleTestSmtp = async () => {
-    setTestingSmtp(true);
-    setError("");
-    try {
-      // Save the draft SMTP config first — testing unsaved fields always
-      // reported "SMTP is not configured" no matter what was typed.
-      if (draftSmtpHost.trim()) {
-        const saveRes = await fetch("/api/admin/settings", {
-          method: "PUT",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            smtp: {
-              host: draftSmtpHost.trim(),
-              ...(draftSmtpPort.trim()
-                ? { port: Number(draftSmtpPort) || 587 }
-                : {}),
-              secure: draftSmtpSecure,
-              user: draftSmtpUser.trim(),
-              ...(draftSmtpPass ? { pass: draftSmtpPass } : {}),
-              ...(draftSmtpFrom.trim() ? { from: draftSmtpFrom.trim() } : {}),
-            },
-          }),
-        });
-        const saveData = await saveRes.json();
-        if (!saveRes.ok) {
-          setError(saveData.error || "Failed to save SMTP settings");
-          return;
-        }
-      }
-      const res = await fetch("/api/admin/settings/test-smtp", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ to: draftSmtpTestRecipient.trim() || undefined }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setError(`SMTP test failed: ${data.error || "unknown error"}`);
-        return;
-      }
-      flash(
-        data.mode === "send"
-          ? `Test email sent to ${draftSmtpTestRecipient.trim()}`
-          : "SMTP connection OK"
-      );
-    } catch {
-      setError("Network error while testing SMTP");
-    } finally {
-      setTestingSmtp(false);
-    }
-  };
+  const handleSave = () =>
+    save({ mailDomain: draftDomain.trim(), receiveMethod: draftReceiveMethod });
 
   const revealSecret = async () => {
     if (secretValue) {
@@ -248,27 +265,13 @@ export function AdminSettingsPanel({ domain }: { domain: string }) {
   };
 
   const regenerateSecret = async () => {
-    setSecretBusy(true);
-    setError("");
-    try {
-      const res = await fetch("/api/admin/settings", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ regenerateWebhookSecret: true }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setError(data.error || "Failed to regenerate webhook secret");
-        return;
-      }
-      flash("Webhook secret regenerated — update your webhook provider");
+    const ok = await save(
+      { regenerateWebhookSecret: true },
+      "Webhook secret regenerated — update your webhook provider"
+    );
+    if (ok) {
       setSecretValue(null);
       setSecretVisible(false);
-      await loadConfig();
-    } catch {
-      setError("Network error while regenerating the webhook secret");
-    } finally {
-      setSecretBusy(false);
     }
   };
 
@@ -280,51 +283,18 @@ export function AdminSettingsPanel({ domain }: { domain: string }) {
     );
   }
 
-  const smtpIsEnv = config?.smtpSource === "env";
-
   return (
     <div className="space-y-4">
-      <div className="flex items-center justify-between gap-3">
-        <div>
-          <h2 className="text-lg font-semibold text-[#1f1f1f]">Settings</h2>
-          <p className="text-xs text-[#444746] mt-0.5">
-            Domain, routing, authentication and email delivery. These values
-            are stored in the database and win over environment fallbacks.
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={loadConfig}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-[#dadce0] bg-white hover:bg-[#f8fafd] text-xs font-medium text-[#3c4043] cursor-pointer"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
-            <span>Refresh</span>
-          </button>
-          <button
-            type="button"
-            onClick={handleSave}
-            disabled={saving}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-[#0b57d0] hover:bg-[#0842a0] disabled:opacity-60 text-white text-xs font-medium cursor-pointer"
-          >
-            <Save className="w-3.5 h-3.5" />
-            <span>{saving ? "Saving..." : "Save Settings"}</span>
-          </button>
-        </div>
-      </div>
+      <SettingsSectionHeader
+        title="Domain & DNS"
+        description="Mail domain and how inbound mail arrives. These values are stored in the database and win over environment fallbacks."
+        loading={loading}
+        saving={saving}
+        onRefresh={loadConfig}
+        onSave={handleSave}
+      />
+      <SettingsBanners notice={notice} error={error} />
 
-      {notice && (
-        <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-3.5 py-2.5 text-xs text-emerald-800">
-          {notice}
-        </div>
-      )}
-      {error && (
-        <div className="rounded-xl bg-red-50 border border-red-200 px-3.5 py-2.5 text-xs text-[#b3261e]">
-          {error}
-        </div>
-      )}
-
-      {/* Domain & DNS */}
       <div className="bg-white rounded-2xl border border-[#e1e5ea] p-5 space-y-3">
         <div className="flex items-center gap-2 text-sm font-semibold text-[#1f1f1f]">
           <Globe className="w-4 h-4 text-[#0b57d0]" />
@@ -384,7 +354,7 @@ export function AdminSettingsPanel({ domain }: { domain: string }) {
                   {config?.webhookSecretConfigured
                     ? secretVisible && secretValue
                       ? secretValue
-                      : "••••••••••••••••••••••••••••••••"
+                      : "••••••••••••••••••••••••••••••••••"
                     : "Not configured"}
                 </code>
               </div>
@@ -417,8 +387,45 @@ export function AdminSettingsPanel({ domain }: { domain: string }) {
           </div>
         )}
       </div>
+    </div>
+  );
+}
 
-      {/* Authentication mode */}
+export function AdminSettingsAuthenticationSection() {
+  const { config, loading, saving, notice, error, loadConfig, save } =
+    useAdminSettings();
+  const [draftMode, setDraftMode] = useState<AuthMode>("otp");
+  const [draftOtpDomain, setDraftOtpDomain] = useState("");
+
+  useEffect(() => {
+    if (!config) return;
+    setDraftMode(config.authMode);
+    setDraftOtpDomain(config.otpDomain || "");
+  }, [config]);
+
+  const handleSave = () =>
+    save({ authMode: draftMode, otpDomain: draftOtpDomain });
+
+  if (loading && !config) {
+    return (
+      <div className="py-10 text-center text-xs text-[#5f6368]">
+        Loading settings...
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-4">
+      <SettingsSectionHeader
+        title="Authentication mode"
+        description="How people sign in to the mail UI. Stored in the database and wins over environment fallbacks."
+        loading={loading}
+        saving={saving}
+        onRefresh={loadConfig}
+        onSave={handleSave}
+      />
+      <SettingsBanners notice={notice} error={error} />
+
       <div className="bg-white rounded-2xl border border-[#e1e5ea] p-5 space-y-3">
         <div className="flex items-center gap-2 text-sm font-semibold text-[#1f1f1f]">
           <KeyRound className="w-4 h-4 text-[#0b57d0]" />
@@ -482,8 +489,112 @@ export function AdminSettingsPanel({ domain }: { domain: string }) {
           </div>
         )}
       </div>
+    </div>
+  );
+}
 
-      {/* SMTP */}
+export function AdminSettingsSmtpSection() {
+  const { config, loading, saving, notice, error, setError, flash, loadConfig, save } =
+    useAdminSettings();
+  const [draftSmtpHost, setDraftSmtpHost] = useState("");
+  const [draftSmtpPort, setDraftSmtpPort] = useState("587");
+  const [draftSmtpSecure, setDraftSmtpSecure] = useState(false);
+  const [draftSmtpUser, setDraftSmtpUser] = useState("");
+  const [draftSmtpPass, setDraftSmtpPass] = useState("");
+  const [draftSmtpFrom, setDraftSmtpFrom] = useState("");
+  const [draftSmtpTestRecipient, setDraftSmtpTestRecipient] = useState("");
+  const [testingSmtp, setTestingSmtp] = useState(false);
+
+  useEffect(() => {
+    if (!config) return;
+    setDraftSmtpHost(config.smtpHost || "");
+    setDraftSmtpPort(config.smtpHost ? "" : "587");
+    setDraftSmtpFrom(config.smtpFrom || "");
+  }, [config]);
+
+  const smtpIsEnv = config?.smtpSource === "env";
+
+  const handleSave = async () => {
+    const smtpUpdate: Record<string, unknown> = {};
+    if (draftSmtpHost.trim()) {
+      smtpUpdate.host = draftSmtpHost.trim();
+      if (draftSmtpPort.trim()) smtpUpdate.port = Number(draftSmtpPort) || 587;
+      smtpUpdate.secure = draftSmtpSecure;
+      smtpUpdate.user = draftSmtpUser.trim();
+      if (draftSmtpPass) smtpUpdate.pass = draftSmtpPass;
+      if (draftSmtpFrom.trim()) smtpUpdate.from = draftSmtpFrom.trim();
+    } else if (config?.smtpSource === "database") {
+      smtpUpdate.host = null; // clear DB-stored config
+    }
+    await save({ smtp: smtpUpdate });
+  };
+
+  const handleTestSmtp = async () => {
+    setTestingSmtp(true);
+    setError("");
+    try {
+      // Save the draft SMTP config first — testing unsaved fields always
+      // reported "SMTP is not configured" no matter what was typed.
+      if (draftSmtpHost.trim()) {
+        const ok = await save(
+          {
+            smtp: {
+              host: draftSmtpHost.trim(),
+              ...(draftSmtpPort.trim()
+                ? { port: Number(draftSmtpPort) || 587 }
+                : {}),
+              secure: draftSmtpSecure,
+              user: draftSmtpUser.trim(),
+              ...(draftSmtpPass ? { pass: draftSmtpPass } : {}),
+              ...(draftSmtpFrom.trim() ? { from: draftSmtpFrom.trim() } : {}),
+            },
+          },
+          "SMTP settings saved"
+        );
+        if (!ok) return;
+      }
+      const res = await fetch("/api/admin/settings/test-smtp", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ to: draftSmtpTestRecipient.trim() || undefined }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(`SMTP test failed: ${data.error || "unknown error"}`);
+        return;
+      }
+      flash(
+        data.mode === "send"
+          ? `Test email sent to ${draftSmtpTestRecipient.trim()}`
+          : "SMTP connection OK"
+      );
+    } catch {
+      setError("Network error while testing SMTP");
+    } finally {
+      setTestingSmtp(false);
+    }
+  };
+
+  if (loading && !config) {
+    return (
+      <div className="py-10 text-center text-xs text-[#5f6368]">
+        Loading settings...
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-4">
+      <SettingsSectionHeader
+        title="SMTP"
+        description="Outgoing relay used for magic-link delivery. Stored in the database and wins over environment fallbacks."
+        loading={loading}
+        saving={saving}
+        onRefresh={loadConfig}
+        onSave={handleSave}
+      />
+      <SettingsBanners notice={notice} error={error} />
+
       <div className="bg-white rounded-2xl border border-[#e1e5ea] p-5 space-y-3">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 text-sm font-semibold text-[#1f1f1f]">
@@ -554,7 +665,7 @@ export function AdminSettingsPanel({ domain }: { domain: string }) {
                 type="text"
                 value={draftSmtpFrom}
                 onChange={(e) => setDraftSmtpFrom(e.target.value)}
-                placeholder={`From address, e.g. inbxr@${draftDomain || domain}`}
+                placeholder={`From address, e.g. inbxr@${config?.mailDomain || ""}`}
                 className="w-full px-3 py-2.5 text-xs text-[#1f1f1f] placeholder-[#8e918f] focus:outline-none bg-transparent"
               />
             </div>
@@ -589,8 +700,129 @@ export function AdminSettingsPanel({ domain }: { domain: string }) {
           </>
         )}
       </div>
+    </div>
+  );
+}
 
-      {/* Runtime variables & secrets */}
+export function AdminSettingsCleanupSection() {
+  const { config, loading, saving, notice, error, loadConfig, save } =
+    useAdminSettings();
+  const [draftTrashFreq, setDraftTrashFreq] = useState<
+    "hourly" | "daily" | "weekly" | "off"
+  >("daily");
+  const [draftRetentionDays, setDraftRetentionDays] = useState("30");
+
+  useEffect(() => {
+    if (!config) return;
+    setDraftTrashFreq(config.cleanup?.emptyTrashFreq ?? "daily");
+    setDraftRetentionDays(
+      config.cleanup ? String(config.cleanup.retentionDays) : "30"
+    );
+  }, [config]);
+
+  const handleSave = () =>
+    save({
+      cleanup: {
+        emptyTrashFreq: draftTrashFreq,
+        retentionDays:
+          draftRetentionDays.trim() === "" ? null : Number(draftRetentionDays),
+      },
+    });
+
+  if (loading && !config) {
+    return (
+      <div className="py-10 text-center text-xs text-[#5f6368]">
+        Loading settings...
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-4">
+      <SettingsSectionHeader
+        title="Mailbox cleanup"
+        description="Automatic Trash emptying and retention. Stored in the database and wins over environment fallbacks."
+        loading={loading}
+        saving={saving}
+        onRefresh={loadConfig}
+        onSave={handleSave}
+      />
+      <SettingsBanners notice={notice} error={error} />
+
+      <div className="bg-white rounded-2xl border border-[#e1e5ea] p-5 space-y-3">
+        <div className="flex items-center gap-2 text-sm font-semibold text-[#1f1f1f]">
+          <Trash2 className="w-4 h-4 text-[#0b57d0]" />
+          Mailbox cleanup
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-xs text-[#444746]">Empty Deleted Items</span>
+          <div className="flex rounded-full border border-[#dadce0] overflow-hidden">
+            {FREQ_OPTIONS.map((option) => (
+              <button
+                key={option.id}
+                type="button"
+                onClick={() => setDraftTrashFreq(option.id)}
+                className={`px-3.5 py-2 text-[11px] font-medium transition-colors cursor-pointer ${
+                  draftTrashFreq === option.id
+                    ? "bg-[#e8f0fe] text-[#0b57d0]"
+                    : "bg-white text-[#5f6368] hover:bg-[#f8fafd]"
+                }`}
+              >
+                {option.label}
+              </button>
+            ))}
+          </div>
+          <span className="text-xs text-[#444746]">— empties Trash</span>
+        </div>
+        <p className="text-[11px] text-[#5f6368] leading-relaxed">
+          Checked by the hourly background sweep. Everything in Trash is
+          permanently deleted when the schedule fires — starred mail included.
+        </p>
+        <div className="flex flex-wrap items-center gap-2">
+          <label className="text-xs text-[#444746]" htmlFor="retention-days">
+            Retention window
+          </label>
+          <input
+            id="retention-days"
+            type="number"
+            min={0}
+            step={1}
+            value={draftRetentionDays}
+            onChange={(e) => setDraftRetentionDays(e.target.value)}
+            className="w-20 px-3 py-2 text-xs rounded-xl border border-[#747775] text-[#1f1f1f] focus:outline-none focus:border-[#0b57d0]"
+          />
+          <span className="text-xs text-[#444746]">days</span>
+        </div>
+        <p className="text-[11px] text-[#5f6368] leading-relaxed">
+          Non-starred mail older than this (by received date) is moved to
+          Trash, then deleted at the next Trash emptying. <strong>0</strong>{" "}
+          disables the retention window; starred mail is never auto-trashed.
+        </p>
+      </div>
+    </div>
+  );
+}
+
+export function AdminSettingsRuntimeSection() {
+  const { config, loading, loadConfig } = useAdminSettings();
+
+  if (loading && !config) {
+    return (
+      <div className="py-10 text-center text-xs text-[#5f6368]">
+        Loading settings...
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-4">
+      <SettingsSectionHeader
+        title="Runtime variables & secrets"
+        description="What the environment currently provides (read-only — set these in your .env / docker-compose)."
+        loading={loading}
+        onRefresh={loadConfig}
+      />
+
       <div className="bg-white rounded-2xl border border-[#e1e5ea] p-5 space-y-3">
         <div className="flex items-center gap-2 text-sm font-semibold text-[#1f1f1f]">
           <Database className="w-4 h-4 text-[#0b57d0]" />
