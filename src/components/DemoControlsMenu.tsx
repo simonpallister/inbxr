@@ -11,6 +11,8 @@ import {
   LogOut,
   Terminal,
   Copy,
+  Shield,
+  Lock,
 } from "lucide-react";
 import type { MailboxSummary } from "@/lib/db";
 import { getMailboxPath } from "@/lib/mailbox-url";
@@ -388,7 +390,36 @@ export function DemoControlsMenu({
                 })}
               </div>
 
-              {/* Quick jump to another persona */}
+              {/* Admin console link — locked look when there is no personal session */}
+            <a
+              href="/admin"
+              onClick={() => setAccountOpen(false)}
+              className="w-full flex items-center justify-between px-3.5 py-2.5 text-xs hover:bg-[#f8fafd] transition-colors cursor-pointer"
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div
+                  className={`w-7 h-7 rounded-full ${
+                    staffEmail ? "bg-[#0b57d0]" : "bg-[#9aa0a6]"
+                  } text-white flex items-center justify-center shrink-0`}
+                >
+                  {staffEmail ? (
+                    <Shield className="w-3.5 h-3.5" />
+                  ) : (
+                    <Lock className="w-3.5 h-3.5" />
+                  )}
+                </div>
+                <div className="text-left truncate">
+                  <div className="font-medium text-[#1f1f1f]">Admin Console</div>
+                  <div className="text-[11px] text-[#5f6368]">
+                    {staffEmail
+                      ? "Mailboxes, users & settings"
+                      : "Sign in required"}
+                  </div>
+                </div>
+              </div>
+            </a>
+
+            {/* Quick jump to another persona */}
               <form
                 onSubmit={handleQuickSwitch}
                 className="p-2.5 bg-[#f8fafd] flex items-center gap-1.5"

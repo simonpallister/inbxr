@@ -1,6 +1,11 @@
 import { NextResponse } from "next/server";
-import { attachSessionCookie, verifyUserPasswordLogin } from "@/lib/auth";
+import {
+  attachAdminSessionCookie,
+  attachSessionCookie,
+  verifyUserPasswordLogin,
+} from "@/lib/auth";
 import { getAuthMode } from "@/lib/settings";
+import { getUserByEmail } from "@/lib/users";
 
 export const dynamic = "force-dynamic";
 
@@ -60,6 +65,12 @@ export async function POST(request: Request) {
       authenticated: true,
       email: result.email,
     });
+    // An admin signing in through the normal login is already unlocked in the admin console
+    const user = getUserByEmail(result.email);
+    if (user?.role === "admin") {
+      attachAdminSessionCookie(response, result.email);
+    }
+
     return attachSessionCookie(response, result.email);
   } catch (err) {
     return NextResponse.json(
