@@ -1003,6 +1003,24 @@ export function deleteMailboxCompletely(mailbox: string): void {
   }
 }
 
+/**
+ * Retention window (issue #10): move non-starred mail older than `days`
+ * (by received_at) to Trash — consistent with a manual delete, so it
+ * disappears permanently at the next trash-emptying run. Starred mail is
+ * exempt. Returns the number of emails moved.
+ */
+export function trashStaleEmails(days: number): number {
+  if (!(days > 0)) return 0;
+  const cutoff = new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString();
+  const result = getDb()
+    .prepare(
+      `UPDATE emails SET folder = 'trash', trashed_at = ?
+       WHERE folder != 'trash' AND is_starred = 0 AND received_at < ?`
+    )
+    .run(new Date().toISOString(), cutoff);
+  return Number(result.changes || 0);
+}
+
 export function emptyTrashEmails(options?: {
   mailbox?: string;
   olderThanHours?: number;

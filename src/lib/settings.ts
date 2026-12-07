@@ -130,6 +130,35 @@ export function getWebhookSecret(): string {
   return settingOrEnv("webhook_secret", "WEBHOOK_SECRET");
 }
 
+// --- Mailbox cleanup (issue: configurable trash schedule + retention) ---
+
+export const TRASH_EMPTY_FREQS = ["hourly", "daily", "weekly", "off"] as const;
+export type TrashEmptyFreq = (typeof TRASH_EMPTY_FREQS)[number];
+
+export function getCleanupEmptyTrashFreq(): TrashEmptyFreq {
+  const raw = settingOrEnv(
+    "cleanup_empty_trash_freq",
+    "CLEANUP_EMPTY_TRASH_FREQ"
+  )
+    .trim()
+    .toLowerCase();
+  return TRASH_EMPTY_FREQS.includes(raw as TrashEmptyFreq)
+    ? (raw as TrashEmptyFreq)
+    : "daily";
+}
+
+export function getCleanupRetentionDays(): number {
+  const raw = settingOrEnv(
+    "cleanup_retention_days",
+    "CLEANUP_RETENTION_DAYS"
+  ).trim();
+  // 0 disables the retention window; unset or unparseable falls back to 30.
+  // (Number("") is 0, so the empty string must be handled explicitly.)
+  if (!raw) return 30;
+  const days = Number(raw);
+  return Number.isFinite(days) && days >= 0 ? Math.floor(days) : 30;
+}
+
 export function getSmtpConfig(): SmtpConfig | null {
   const host = settingOrEnv("smtp_host", "SMTP_HOST");
   if (!host) return null;

@@ -26,6 +26,19 @@ The admin console marks which values currently come from the environment.
 | Auth mode | `auth_mode` | `otp` · `password` · `open` (see [authentication.md](authentication.md)). |
 | OTP domain allowlist | `otp_domain` | Domain-wide magic-link allowlist, e.g. `yourcompany.com`. |
 | SMTP relay | `smtp_*` | Host, port, TLS, credentials and From address for magic-link delivery. |
+| Empty Deleted Items | `cleanup_empty_trash_freq` | How often Trash is emptied: `hourly` · `daily` · `weekly` · `off`. Default `daily`. Evaluated by the hourly background sweep; when due, everything in Trash is permanently deleted (starred mail included). Editable in Admin → Mailbox cleanup. |
+| Retention window | `cleanup_retention_days` | Permanently remove mail older than N days (default `30`, `0` disables) — non-starred mail is moved to Trash, then deleted at the next Trash emptying. Editable in Admin → Mailbox cleanup. |
+
+## Mailbox cleanup
+
+An hourly background sweep keeps mailboxes clean (also run opportunistically
+when the mail list API is polled):
+
+1. **Empty Deleted Items** — on the configured schedule (`cleanup_empty_trash_freq`), Trash is emptied unconditionally. This replaces the original hardcoded 24-hour trash grace period.
+2. **Retention window** — non-starred mail with a `received_at` older than `cleanup_retention_days` days is moved to Trash (like a manual delete), so it disappears at the next Trash emptying. Starred mail is exempt.
+
+Set `cleanup_empty_trash_freq=off` and `cleanup_retention_days=0` to keep
+mail forever unless deleted by hand.
 
 ## Environment variables
 
@@ -39,6 +52,8 @@ The admin console marks which values currently come from the environment.
 | `AUTH_MODE` | `auth_mode` | wizard choice; `open` pre-setup |
 | `AUTH_EMAIL_DOMAIN` | `otp_domain` | *(none)* |
 | `SMTP_HOST` / `SMTP_OUT_PORT` / `SMTP_SECURE` / `SMTP_USER` / `SMTP_PASS` / `SMTP_FROM` | `smtp_*` | port 587, TLS on 465 |
+| `CLEANUP_EMPTY_TRASH_FREQ` | `cleanup_empty_trash_freq` | `daily` |
+| `CLEANUP_RETENTION_DAYS` | `cleanup_retention_days` | `30` |
 
 ### Environment-only (by design)
 
@@ -66,7 +81,8 @@ Settings are rows in the `settings` table of the SQLite database:
 
 `initialized`, `mail_domain`, `receive_method`, `webhook_secret`,
 `auth_mode`, `otp_domain`, `smtp_host`, `smtp_out_port`, `smtp_secure`,
-`smtp_user`, `smtp_pass`, `smtp_from`
+`smtp_user`, `smtp_pass`, `smtp_from`, `cleanup_empty_trash_freq`,
+`cleanup_retention_days`, `cleanup_last_trash_empty`
 
 To migrate a legacy instance (pre-wizard build), the server auto-imports
 matching env vars into the settings table on first boot with the new code

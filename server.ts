@@ -4,7 +4,7 @@ import path from "node:path";
 import { parse } from "node:url";
 import next from "next";
 import { SMTPServer } from "smtp-server";
-import { emptyTrashEmails } from "./src/lib/db.ts";
+import { runMailCleanup } from "./src/lib/mail-cleanup.ts";
 import {
   getWebhookSecret,
   isInitialized,
@@ -160,22 +160,29 @@ async function bootstrap() {
     );
   });
 
-  // Daily automatic trash cleanup (purges trashed emails older than 24 hours, checked hourly)
-  const runDailyTrashCleanup = () => {
+  // Hourly background sweep: empty Trash per schedule + retention window
+  // (settings: cleanup_empty_trash_freq, cleanup_retention_days — see
+  // src/lib/mail-cleanup.ts and docs/configuration.md).
+  const runCleanupTick = () => {
     try {
-      const purged = emptyTrashEmails({ olderThanHours: 24 });
-      if (purged > 0) {
+      const { trashPurged, trashed } = runMailCleanup();
+      if (trashPurged > 0) {
         console.log(
-          `[Cleanup] Purged ${purged} trashed email(s) older than 24 hours.`
+          `[Cleanup] Emptied trash — permanently deleted ${trashPurged} email(s).`
+        );
+      }
+      if (trashed > 0) {
+        console.log(
+          `[Cleanup] Retention: moved ${trashed} old email(s) to trash.`
         );
       }
     } catch (err) {
-      console.error("[Cleanup] Failed running trash cleanup:", err);
+      console.error("[Cleanup] Failed running mailbox cleanup:", err);
     }
   };
 
-  runDailyTrashCleanup();
-  setInterval(runDailyTrashCleanup, 60 * 60 * 1000);
+  runCleanupTick();
+  setInterval(runCleanupTick, 60 * 60 * 1000);
 }
 
 bootstrap().catch((err) => {

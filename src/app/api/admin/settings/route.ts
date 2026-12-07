@@ -3,10 +3,15 @@ import { requireAdminAuth } from "@/lib/auth";
 import {
   AUTH_MODES,
   RECEIVE_METHODS,
+  TRASH_EMPTY_FREQS,
+  deleteSetting,
+  getCleanupEmptyTrashFreq,
+  getCleanupRetentionDays,
   getPublicRuntimeConfig,
   setSetting,
   type AuthMode,
   type ReceiveMethod,
+  type TrashEmptyFreq,
 } from "@/lib/settings";
 
 export const dynamic = "force-dynamic";
@@ -39,6 +44,10 @@ export async function GET(request: Request) {
 
   return NextResponse.json({
     ...getPublicRuntimeConfig(),
+    cleanup: {
+      emptyTrashFreq: getCleanupEmptyTrashFreq(),
+      retentionDays: getCleanupRetentionDays(),
+    },
     envRuntime: {
       envOnly: [
         { key: "PORT", value: envVal("PORT", "3000"), note: "HTTP port (fixed at process start)" },
@@ -97,6 +106,10 @@ export async function PUT(request: Request) {
       receiveMethod?: string;
       regenerateWebhookSecret?: boolean;
       webhookSecret?: string | null;
+      cleanup?: {
+        emptyTrashFreq?: string;
+        retentionDays?: number | string | null;
+      };
       smtp?: {
         host?: string | null;
         port?: number | string | null;
@@ -146,6 +159,39 @@ export async function PUT(request: Request) {
 
     if (body.otpDomain !== undefined) {
       setSetting("otp_domain", body.otpDomain.trim().toLowerCase());
+    }
+
+    // Mailbox cleanup (issue #10). Empty value clears the DB row so the
+    // env fallback / built-in default applies again.
+    if (body.cleanup !== undefined) {
+      const cleanup = body.cleanup;
+      if (cleanup.emptyTrashFreq !== undefined) {
+        const raw = cleanup.emptyTrashFreq.trim().toLowerCase();
+        if (raw === "") {
+          deleteSetting("cleanup_empty_trash_freq");
+        } else if (TRASH_EMPTY_FREQS.includes(raw as TrashEmptyFreq)) {
+          setSetting("cleanup_empty_trash_freq", raw);
+        } else {
+          return NextResponse.json(
+            { error: "Invalid empty-trash frequency." },
+            { status: 400 }
+          );
+        }
+      }
+      if (cleanup.retentionDays !== undefined) {
+        if (cleanup.retentionDays === null || cleanup.retentionDays === "") {
+          deleteSetting("cleanup_retention_days");
+        } else {
+          const days = Number(cleanup.retentionDays);
+          if (!Number.isInteger(days) || days < 0) {
+            return NextResponse.json(
+              { error: "Retention days must be a whole number of 0 or more (0 disables)." },
+              { status: 400 }
+            );
+          }
+          setSetting("cleanup_retention_days", String(days));
+        }
+      }
     }
 
     // SMTP updates are partial: only fields explicitly provided (not null and

@@ -3,12 +3,12 @@ import { requireStaffAuth } from "@/lib/auth";
 import {
   bulkUpdateEmails,
   clearMailboxEmails,
-  emptyTrashEmails,
   getDomain,
   listEmails,
   touchMailbox,
 } from "@/lib/db";
 import { emitMailboxUpdated } from "@/lib/events";
+import { runMailCleanup } from "@/lib/mail-cleanup";
 import {
   seedMailboxWithDemoEmails,
   triggerSampleMartechCampaignEmail,
@@ -29,9 +29,9 @@ export async function GET(request: Request) {
     touchMailbox(mailbox);
   }
 
-  // Opportunistic daily trash cleanup (purges trashed messages older than 24 hours)
+  // Opportunistic mailbox cleanup (shared sweep: trash schedule + retention)
   try {
-    emptyTrashEmails({ olderThanHours: 24 });
+    runMailCleanup();
   } catch {
     // ignore cleanup error
   }
