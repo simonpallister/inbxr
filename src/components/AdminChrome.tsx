@@ -100,6 +100,7 @@ const SETTINGS_SECTIONS: Array<{
   { href: "/admin/settings/smtp", label: "SMTP" },
   { href: "/admin/settings/cleanup", label: "Cleanup" },
   { href: "/admin/settings/runtime", label: "Runtime" },
+  { href: "/admin/settings/about", label: "About" },
 ];
 
 export function AdminSettingsNav() {
